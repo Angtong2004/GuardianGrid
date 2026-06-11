@@ -1,0 +1,95 @@
+# ─────────────────────────────────────────────
+#  GuardianGrid — Local Dev Stack
+#  Run:  docker-compose up --build
+# ─────────────────────────────────────────────
+
+services:
+
+  # ── PostgreSQL ────────────────────────────
+  postgres:
+    image: postgres:15-alpine
+    container_name: gg_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: gg_user
+      POSTGRES_PASSWORD: gg_pass
+      POSTGRES_DB: guardiangrid
+    ports:
+      - "5432:5432"           # exposed so you can inspect with DBeaver/pgAdmin
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gg_user -d guardiangrid"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # ── Redis ────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: gg_redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    # AOF persistence + keyspace expiry events (required for escalation worker)
+    # Ex = notify on key expiry events only (minimal CPU overhead)
+    command: redis-server --appendonly yes --notify-keyspace-events Ex
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # ── FastAPI Backend ───────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: gg_backend
+    restart: unless-stopped
+    env_file: ./backend/.env
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app          # hot-reload in dev
+
+  # ── Node.js Realtime Service ──────────────
+  realtime:
+    build:
+      context: ./realtime
+      dockerfile: Dockerfile
+    container_name: gg_realtime
+    restart: unless-stopped
+    env_file: ./realtime/.env
+    ports:
+      - "3001:3001"
+    depends_on:
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./realtime:/app
+      - /app/node_modules       # keep container node_modules separate
+
+  # ── Nginx Reverse Proxy ───────────────────
+  nginx:
+    image: nginx:alpine
+    container_name: gg_nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    volumes:
+      - ./infra/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - backend
+      - realtime
+
+volumes:
+  postgres_data:
+  redis_data:
